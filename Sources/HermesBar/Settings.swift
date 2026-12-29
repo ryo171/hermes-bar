@@ -40,6 +40,31 @@ struct HotKeyCombo: Codable, Equatable {
     }
 }
 
+enum PanelToolPlacement: String, Codable, CaseIterable {
+    case toolbar, more, off
+}
+
+struct PanelToolConfiguration: Codable, Equatable {
+    var order: [String] = []
+    var placements: [String: PanelToolPlacement] = [:]
+
+    func orderedIDs(in catalog: [String]) -> [String] {
+        var seen = Set<String>()
+        let available = Set(catalog)
+        return (order + catalog).filter { available.contains($0) && seen.insert($0).inserted }
+    }
+
+    func placement(of id: String) -> PanelToolPlacement {
+        placements[id] ?? .toolbar
+    }
+
+    init() {}
+
+    init(legacyHidden: [String]) {
+        for id in legacyHidden { placements[id] = .more }
+    }
+}
+
 final class Settings: Codable {
     static let shared = Settings.load()
     static let didChangeNotification = Notification.Name("HermesBarSettingsDidChange")
@@ -66,7 +91,7 @@ final class Settings: Codable {
     var thinkingSpeed: Double = 1.0         // motion speed multiplier (0.3–2.0)
     var thinkingIntensity: Double = 0.6     // brightness/opacity of the lights (0.1–1.0)
     var appearanceMode: String = "system"   // system | dark | light
-    var showSuggestions: Bool = true        // AI-generated follow-up question chips
+    var showSuggestions: Bool = true        // show the on-demand follow-up control
     var serverManagedSessions: Bool = true   // use X-Hermes-Session-Id (Hermes holds history)
 
     // Saving mode: talk directly to a fast model (no Hermes agent overhead).
@@ -102,10 +127,7 @@ final class Settings: Codable {
     func deepHost() -> String { (useServer && !serverHost.isEmpty) ? serverHost : host }
     func deepKey() -> String { (useServer && !serverHost.isEmpty) ? serverKey : resolvedAPIKey() }
 
-    // Non-destructive icon manager: ids of control-row icons the user moved OFF the
-    // surface. They aren't deleted — they live under the panel's "⋯ More" popover
-    // and can be brought back to the surface anytime. See PanelIcon.all.
-    var hiddenIcons: [String] = []
+    var panelTools = PanelToolConfiguration()
 
     // User-made themes (color + transparency), editable in Settings.
     var customThemes: [CustomThemeData] = []
@@ -120,13 +142,6 @@ final class Settings: Codable {
 
     var theme: Theme { Theme.byName(themeName) }
 
-    func isIconHidden(_ id: String) -> Bool { hiddenIcons.contains(id) }
-    func setIcon(_ id: String, hidden: Bool) {
-        var set = Set(hiddenIcons)
-        if hidden { set.insert(id) } else { set.remove(id) }
-        hiddenIcons = Array(set)
-    }
-
     // MARK: - Persistence
 
     static var hermesDir: String {
@@ -140,11 +155,13 @@ final class Settings: Codable {
         case language, themeName, hotKey, newWindowHotKey, closeHotKey, layoutName, iconStyle, thinkingStyle, serverManagedSessions
         case thinkingSpeed, thinkingIntensity, appearanceMode, showSuggestions
         case directHost, savingModel, savingVisionModel, deepModel, directKey, searchApiKey
-        case host, apiKey, captureFullScreen, hideFromCapture, hiddenIcons, customThemes, cachedModels
+        case host, apiKey, captureFullScreen, hideFromCapture, panelTools, customThemes, cachedModels
         case savedTemplates, removedTemplates, serverHost, serverKey, useServer
         case serverSavingModel, serverDeepModel
         case quickbarStartW, quickbarStartH, avatarUserPath, avatarAssistantPath, avatarSize, showAvatars
     }
+
+    private enum LegacyKeys: String, CodingKey { case hiddenIcons }
 
     init() {}
 
@@ -177,7 +194,12 @@ final class Settings: Codable {
         apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
         captureFullScreen = try c.decodeIfPresent(Bool.self, forKey: .captureFullScreen) ?? true
         hideFromCapture = try c.decodeIfPresent(Bool.self, forKey: .hideFromCapture) ?? true
-        hiddenIcons = try c.decodeIfPresent([String].self, forKey: .hiddenIcons) ?? []
+        if let tools = try c.decodeIfPresent(PanelToolConfiguration.self, forKey: .panelTools) {
+            panelTools = tools
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            panelTools = PanelToolConfiguration(legacyHidden: try legacy.decodeIfPresent([String].self, forKey: .hiddenIcons) ?? [])
+        }
         customThemes = try c.decodeIfPresent([CustomThemeData].self, forKey: .customThemes) ?? []
         cachedModels = try c.decodeIfPresent([String].self, forKey: .cachedModels) ?? []
         savedTemplates = try c.decodeIfPresent([SavedTemplate].self, forKey: .savedTemplates) ?? []

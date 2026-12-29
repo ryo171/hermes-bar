@@ -15,6 +15,8 @@ struct Theme: Identifiable {
     var isGlass: Bool = false  // when true, use a frosted NSVisualEffectView background
     var glassShade: Double = 0.16  // darkness of the dark-glass tint over the blur (0 = clear)
 
+    var glassHighlights: [Color] = []
+
     static func hex(_ v: UInt32) -> Color {
         Color(
             red: Double((v >> 16) & 0xFF) / 255.0,
@@ -30,6 +32,14 @@ struct Theme: Identifiable {
         Theme(name: "glass", label: "Glass · زجاجي",
               background: hex(0x1A1A1F), surface: Color.white.opacity(0.10), accent: hex(0x6AA9FF),
               textPrimary: Color.white, textSecondary: Color.white.opacity(0.65), isGlass: true, glassShade: 0.14),
+        Theme(name: "clear-glass", label: "Clear Glass · زجاج شفاف",
+              background: hex(0x1D2938), surface: Color.white.opacity(0.12), accent: hex(0xB6E9FF),
+              textPrimary: .white, textSecondary: hex(0xD5E4EF), isGlass: true, glassShade: 0.30,
+              glassHighlights: [hex(0x83CFFF).opacity(0.16), .clear, hex(0x92A6FF).opacity(0.12)]),
+        Theme(name: "opal-glass", label: "Opal Glass · زجاج لؤلؤي",
+              background: hex(0x29283C), surface: Color.white.opacity(0.14), accent: hex(0xF6DCB7),
+              textPrimary: hex(0xFFF6ED), textSecondary: hex(0xE3DCEF), isGlass: true, glassShade: 0.46,
+              glassHighlights: [hex(0xF7CAAA).opacity(0.28), hex(0xB298DC).opacity(0.15), hex(0x547E95).opacity(0.30)]),
         // Dedicated dark-glass "command palette" look (Raycast-style): deep frosted
         // panel + strong dark tint. This is the new design as its own theme.
         Theme(name: "hb-graphite", label: "HermesBar Graphite · جرافيت",
@@ -92,6 +102,7 @@ struct SavedTemplate: Codable, Identifiable, Equatable {
     var themeName: String
     var layout: String
     var hidden: [String]
+    var panelTools: PanelToolConfiguration? = nil
 }
 
 // A user-made theme: two colours (background + accent) plus a glass/opacity choice.

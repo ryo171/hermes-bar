@@ -2,10 +2,12 @@ import AppKit
 
 enum Screenshot {
     static func captureBase64PNG(maxPx: Int = 0) -> String? {
-        let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("hermes_shot.png")
+        let temporaryFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hermes-shot-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: temporaryFile) }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        task.arguments = ["-x", tmp]
+        task.arguments = ["-x", temporaryFile.path]
         do {
             try task.run()
             task.waitUntilExit()
@@ -13,7 +15,7 @@ enum Screenshot {
             return nil
         }
         guard task.terminationStatus == 0,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: tmp))
+              let data = try? Data(contentsOf: temporaryFile)
         else { return nil }
 
         guard maxPx > 0, let src = NSBitmapImageRep(data: data) else {

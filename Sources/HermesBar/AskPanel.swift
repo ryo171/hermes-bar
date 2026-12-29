@@ -527,10 +527,11 @@ func imageDataURL(for url: URL, maxBytes: Int = 5_000_000) -> String? {
 // MARK: - Frosted-glass background
 
 struct VisualEffectBackground: NSViewRepresentable {
+    var blendsBehindWindow = true
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
         v.material = .hudWindow
-        v.blendingMode = .behindWindow
+        v.blendingMode = blendsBehindWindow ? .behindWindow : .withinWindow
         v.state = .active
         v.wantsLayer = true
         v.layer?.cornerRadius = 18
@@ -538,6 +539,39 @@ struct VisualEffectBackground: NSViewRepresentable {
         return v
     }
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+struct PanelThemeSurface: View {
+    let theme: Theme
+    var blendsBehindWindow = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+
+    var body: some View {
+        ZStack {
+            if theme.isGlass && !reduceTransparency {
+                VisualEffectBackground(blendsBehindWindow: blendsBehindWindow)
+                LinearGradient(colors: [.black.opacity(min(theme.glassShade + 0.12, 0.9)),
+                                        .black.opacity(theme.glassShade)],
+                               startPoint: .top, endPoint: .bottom)
+            } else {
+                theme.background
+            }
+            if theme.isGlass, !theme.glassHighlights.isEmpty {
+                LinearGradient(colors: theme.glassHighlights, startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(
+                LinearGradient(colors: [theme.isGlass ? .white.opacity(0.26) : theme.accent.opacity(0.25),
+                                        theme.isGlass ? .white.opacity(0.07) : theme.accent.opacity(0.25)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
+        }
+        .allowsHitTesting(false)
+    }
 }
 
 // MARK: - Resizable borderless floating panel
@@ -578,7 +612,11 @@ final class AskViewModel: ObservableObject {
     @Published var errorText: String = ""
     @Published var isLoading: Bool = false
     @Published var queued: String?   // text typed while a turn is running; auto-sent on finish
-    @Published var suggestions: [String] = []   // AI-generated follow-up questions (AI Chat layout)
+    @Published private(set) var suggestions: [String] = []
+    @Published private(set) var isFetchingSuggestions = false
+    @Published private(set) var suggestionError = false
+    private var suggestionTask: Task<Void, Never>?
+    private var suggestionRequestID: UUID?
     // QuickBar: becomes true on the first send — the window then expands from the
     // tiny ask-bar to the user's saved size. Reset by newChat().
     @Published var conversationStarted: Bool = UserDefaults.standard.bool(forKey: "hb.quickbar.started")
@@ -601,6 +639,8 @@ final class AskViewModel: ObservableObject {
     @Published var theme: Theme = Settings.shared.theme
     @Published var isArabic: Bool = Settings.shared.language == .arabic
     @Published var layout: PanelLayout = PanelLayout(rawValue: Settings.shared.layoutName) ?? .classic
+    @Published private(set) var panelTools = Settings.shared.panelTools
+    @Published private(set) var showSuggestionControl = Settings.shared.showSuggestions
 
     // Per-message rating (1 = 👍, -1 = 👎). Tapping a thumb also queues a light
     // preference note that rides along with the NEXT turn, nudging Hermes' style.
@@ -723,40 +763,55 @@ final class AskViewModel: ObservableObject {
         if !input.hasPrefix(prefix) { input = prefix + input }
     }
 
-    // Generate 3 short follow-up questions for the AI Chat layout — one cheap call to
-    // the Saving model so it stays fast + low-cost regardless of the current mode.
+    var canRequestSuggestions: Bool {
+        showSuggestionControl && !isLoading && errorText.isEmpty &&
+        messages.last?.role == "assistant" && !lastAssistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func fetchSuggestions() {
-        guard Settings.shared.showSuggestions else { suggestions = []; return }
-        let answer = lastAssistantText
-        guard answer.count > 40 else { suggestions = []; return }
-        let s = Settings.shared
-        let ar = isArabic
-        let prompt = "الإجابة:\n" + String(answer.prefix(1400))
-            + "\n\nاقترح ٣ أسئلة متابعة قصيرة جداً **بالعربية فقط**، سطر لكل سؤال، بدون ترقيم، بدون مقدمات، وبدون أي وسوم تفكير مثل <think>."
-        var acc = ""
-        _ = HermesClient.shared.askStream(
-            host: s.directHost,
-            conversation: [["role": "user", "content": prompt]],
-            reasoningEffort: nil,
-            sessionId: nil,
+        guard canRequestSuggestions, !isFetchingSuggestions, suggestions.isEmpty else { return }
+        let settings = Settings.shared
+        let answer = String(lastAssistantText.prefix(1400))
+        let instruction = isArabic
+            ? "اقترح ثلاثة أسئلة متابعة قصيرة بالعربية. اكتب سؤالاً واحداً في كل سطر بدون ترقيم."
+            : "Suggest three short follow-up questions in English. Use one question per line without numbering."
+        let requestID = UUID()
+        suggestionRequestID = requestID
+        isFetchingSuggestions = true
+        suggestionError = false
+        var response = ""
+        suggestionTask = HermesClient.shared.askStream(
+            host: settings.directHost,
+            conversation: [["role": "user", "content": instruction + "\n\n" + answer]],
             includeSystem: false,
-            apiKey: s.resolvedDirectKey(),
-            model: s.savingModel,
-            webSearch: false,
-            onDelta: { piece in acc += piece },
-            onSession: { _ in },
-            onDone: { [weak self] _ in
-                // Drop any <think>…</think> reasoning the model may leak.
-                var clean = acc
-                if let r = clean.range(of: "</think>") { clean = String(clean[r.upperBound...]) }
-                clean = clean.replacingOccurrences(of: "<think>", with: "").replacingOccurrences(of: "</think>", with: "")
-                let lines = clean.split(separator: "\n")
-                    .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " -•*\t")) }
-                    .filter { $0.count > 4 && !$0.hasPrefix("<") }
-                    .prefix(3)
-                self?.suggestions = Array(lines)
+            apiKey: settings.resolvedDirectKey(),
+            model: settings.savingModel,
+            onDelta: { response += $0 },
+            onDone: { [weak self] error in
+                guard let self, self.suggestionRequestID == requestID else { return }
+                self.suggestionTask = nil
+                self.suggestionRequestID = nil
+                self.isFetchingSuggestions = false
+                if error == nil {
+                    if let end = response.range(of: "</think>") { response = String(response[end.upperBound...]) }
+                    var seen = Set<String>()
+                    self.suggestions = Array(response.split(separator: "\n")
+                        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " -•*0123456789.\t")) }
+                        .filter { $0.count > 4 && !$0.hasPrefix("<") && seen.insert($0).inserted }
+                        .prefix(3))
+                }
+                self.suggestionError = self.suggestions.isEmpty
             }
         )
+    }
+
+    private func clearSuggestions() {
+        suggestionRequestID = nil
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        isFetchingSuggestions = false
+        suggestionError = false
+        suggestions = []
     }
 
     func addAttachment(_ url: URL) {
@@ -768,6 +823,9 @@ final class AskViewModel: ObservableObject {
         theme = Settings.shared.theme
         isArabic = Settings.shared.language == .arabic
         layout = PanelLayout(rawValue: Settings.shared.layoutName) ?? .classic
+        panelTools = Settings.shared.panelTools
+        showSuggestionControl = Settings.shared.showSuggestions
+        if !showSuggestionControl { clearSuggestions() }
     }
 
     // MARK: conversation
@@ -780,7 +838,6 @@ final class AskViewModel: ObservableObject {
         errorText = ""
         elapsed = 0
         noteFilename = nil
-        suggestions = []
         adoptedTitle = nil
         sessionId = AskViewModel.newSessionId()
         sessionEstablished = false
@@ -803,7 +860,6 @@ final class AskViewModel: ObservableObject {
         messages = []
         input = ""
         errorText = ""
-        suggestions = []
         elapsed = 0
         noteFilename = nil
         savingMode = false                 // server sessions require Deep mode
@@ -829,7 +885,7 @@ final class AskViewModel: ObservableObject {
             return
         }
         errorText = ""
-        suggestions = []
+        clearSuggestions()
         isLoading = true
         startTimer()
         // QuickBar: first send → the panel expands to the saved conversation size.
@@ -960,6 +1016,7 @@ final class AskViewModel: ObservableObject {
     }
 
     private func startStream() {
+        clearSuggestions()
         guard let assistantId = messages.last(where: { $0.role == "assistant" })?.id else { return }
         // While streaming, the message is rendered as cheap plain text and tokens
         // are coalesced on a ~90ms timer — re-parsing full Markdown on every token
@@ -1054,6 +1111,7 @@ final class AskViewModel: ObservableObject {
     }
 
     private func finish(_ err: Error?, assistantId: UUID) {
+        guard streamingMessageId == assistantId else { return }
         endStreaming()
         isLoading = false
         stopTimer()
@@ -1085,12 +1143,11 @@ final class AskViewModel: ObservableObject {
             queued = nil
             input = q
             send()
-        } else if errorText.isEmpty, !lastAssistantText.isEmpty {
-            fetchSuggestions()   // offer follow-ups (AI Chat layout only)
         }
     }
 
     func stop() {
+        clearSuggestions()
         currentTask?.cancel()
         currentTask = nil
         endStreaming()
@@ -1374,25 +1431,34 @@ struct AskView: View {
     // tapping it flips back to local (same action as the 🔗 icon).
     @ViewBuilder private var serverBadge: some View {
         if Settings.shared.useServer && !Settings.shared.serverHost.isEmpty {
-            Button(action: { toggleServer() }) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(t.accent)
-                        .frame(width: 6, height: 6)
-                        .shadow(color: t.accent.opacity(0.8), radius: 3)
-                    Text(ar ? "سيرفر" : "Server")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(t.textPrimary.opacity(0.85))
+            Group {
+                if vm.panelTools.placement(of: "server") == .toolbar {
+                    Button(action: toggleServer) { serverBadgeLabel }
+                        .buttonStyle(SpringPopButtonStyle())
+                        .help(ar ? "رسائلك تروح للسيرفر — اضغط للتبديل للمحلي" : "Messages go to the server — tap to switch to local")
+                } else {
+                    serverBadgeLabel
+                        .help(ar ? "رسائلك تروح للسيرفر" : "Messages go to the server")
                 }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Capsule().fill(t.surface.opacity(0.85)))
-                .overlay(Capsule().strokeBorder(t.accent.opacity(0.35), lineWidth: 1))
             }
-            .buttonStyle(SpringPopButtonStyle())
-            .help(ar ? "رسائلك تروح للسيرفر — اضغط للتبديل للمحلي" : "Messages go to the server — tap to switch to local")
             .padding(10)
             .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
+    }
+
+    private var serverBadgeLabel: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(t.accent)
+                .frame(width: 6, height: 6)
+                .shadow(color: t.accent.opacity(0.8), radius: 3)
+            Text(ar ? "سيرفر" : "Server")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(t.textPrimary.opacity(0.85))
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Capsule().fill(t.surface.opacity(0.85)))
+        .overlay(Capsule().strokeBorder(t.accent.opacity(0.35), lineWidth: 1))
     }
 
     // Appearance override: nil = follow the system (macOS light/dark).
@@ -1470,6 +1536,12 @@ struct AskView: View {
                     MultilineInput(text: $vm.input, textColor: NSColor(t.textPrimary), onSend: { vm.send() })
                         .frame(minHeight: 22, maxHeight: 44)
                 }
+                if surfaceIconIds.contains("screen") { controlIcon("screen") }
+                let collapsedTools = orderedToolIDs.filter {
+                    vm.panelTools.placement(of: $0) != .off &&
+                    ($0 != "screen" || !surfaceIconIds.contains("screen"))
+                }
+                if !collapsedTools.isEmpty { moreIconsMenu(collapsedTools) }
                 qbSendButton
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
@@ -1505,10 +1577,7 @@ struct AskView: View {
                 Image(systemName: "chevron.down").font(.system(size: 10)).foregroundColor(t.textSecondary)
             }
             Spacer()
-            aiHeaderBtn("square.and.pencil", ar ? "جديد" : "New") { vm.newChat() }
-            aiHeaderBtn(vm.withScreenshot ? "eye.fill" : "eye.slash", ar ? "الشاشة" : "Screen") { vm.setWithScreenshot(!vm.withScreenshot) }
             aiHeaderBtn("square.and.arrow.up", ar ? "مشاركة" : "Share") { shareText(vm.lastAssistantText) }
-            aiHeaderBtn("macwindow.on.rectangle", ar ? "ديسكتوب" : "Desktop") { openHermesDesktop() }
         }
     }
 
@@ -1533,12 +1602,9 @@ struct AskView: View {
                     .frame(minHeight: 24, maxHeight: 90)
             }
             HStack(spacing: 8) {
-                aiCircleBtn("plus") { openFilePicker() }
                 modelPicker
-                aiCircleBtn(vm.savingMode ? "leaf.fill" : "brain") { vm.toggleSaving() }
-                if vm.savingMode { aiCircleBtn(vm.webSearch ? "globe" : "globe.badge.chevron.backward") { vm.toggleWebSearch() } }
-                if !moreIconIds.isEmpty { moreIconsMenu }
-                Spacer()
+                horizontalToolBar
+                Spacer(minLength: 0)
                 sendOrStop
             }
         }
@@ -1546,15 +1612,6 @@ struct AskView: View {
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(t.surface.opacity(0.5))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(t.textSecondary.opacity(0.16), lineWidth: 1)))
-    }
-
-    private func aiCircleBtn(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundColor(t.textSecondary)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(t.surface.opacity(0.55)))
-                .overlay(Circle().strokeBorder(t.textSecondary.opacity(0.15)))
-        }.buttonStyle(SpringPopButtonStyle())
     }
 
     // MARK: QuickBar pieces
@@ -1587,7 +1644,6 @@ struct AskView: View {
                 Text(ar ? "محادثة سريعة" : "Quick chat").font(.system(size: 12, weight: .medium)).foregroundColor(t.textSecondary)
             }
             Spacer()
-            aiHeaderBtn("plus", ar ? "جديد" : "New") { vm.newChat() }
             aiHeaderBtn("square.and.arrow.up", ar ? "مشاركة" : "Share") { shareText(vm.lastAssistantText) }
         }
     }
@@ -1611,10 +1667,9 @@ struct AskView: View {
                 qbSendButton
             }
             HStack(spacing: 8) {
-                aiCircleBtn("plus") { openFilePicker() }
                 modelPicker
-                aiCircleBtn(vm.withScreenshot ? "eye.fill" : "eye.slash", ar ? "لقطة الشاشة مع السؤال" : "Screenshot on/off") { vm.setWithScreenshot(!vm.withScreenshot) }
-                Spacer()
+                horizontalToolBar
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -1645,8 +1700,14 @@ struct AskView: View {
             if let q = vm.queued, !q.isEmpty { queuedBanner(q) }
             Divider().opacity(0.15)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) { paletteChips }
+            HStack(spacing: 7) {
+                if !surfaceIconIds.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) { paletteChips }
+                    }
+                }
+                if !moreIconIds.isEmpty { moreIconsMenu(moreIconIds) }
+                Spacer(minLength: 0)
             }
             if !vm.attachments.isEmpty { attachmentsRow }
 
@@ -1663,17 +1724,19 @@ struct AskView: View {
         }
     }
 
-    // Labelled filter chips (Raycast-style) mapping to our key modes/tools.
-    @ViewBuilder private var paletteChips: some View {
-        paletteChip(vm.savingMode ? "leaf.fill" : "brain", vm.savingMode ? (ar ? "توفير" : "Saving") : (ar ? "عميق" : "Deep"), vm.savingMode) { vm.toggleSaving() }
-        if vm.savingMode {
-            paletteChip("globe", ar ? "بحث" : "Web", vm.webSearch) { vm.toggleWebSearch() }
+    private var paletteChips: some View {
+        ForEach(surfaceIconIds, id: \.self) { id in
+            if let icon = PanelIcon.all.first(where: { $0.id == id }) {
+                paletteChip(toolSymbol(icon), icon.title(ar), toolActive(id)) {
+                    switch id {
+                    case "tasks": vm.applyTaskPrefix()
+                    case "schedule": vm.applySchedulePrefix()
+                    default: triggerIcon(id)
+                    }
+                }
+                .keyboardShortcut(id == "newchat" ? KeyboardShortcut("n") : nil)
+            }
         }
-        paletteChip(vm.withScreenshot ? "eye.fill" : "eye.slash", ar ? "الشاشة" : "Screen", vm.withScreenshot) { vm.setWithScreenshot(!vm.withScreenshot) }
-        paletteChip("paperclip", ar ? "إرفاق" : "Attach", false) { openFilePicker() }
-        paletteChip("checklist", ar ? "مهمة" : "Task", false) { vm.applyTaskPrefix() }
-        paletteChip("calendar.badge.clock", ar ? "جدولة" : "Schedule", false) { vm.applySchedulePrefix() }
-        paletteChip("square.and.pencil", ar ? "جديد" : "New", false) { vm.newChat() }
     }
 
     private func paletteChip(_ icon: String, _ label: String, _ active: Bool, _ action: @escaping () -> Void) -> some View {
@@ -1725,31 +1788,20 @@ struct AskView: View {
                 Image(systemName: "sparkles").foregroundColor(t.accent).font(.system(size: 14, weight: .semibold))
                 Text("Hermes").font(.system(size: 15, weight: .bold)).foregroundColor(t.textPrimary)
             }
-            deckButton("square.and.pencil", ar ? "محادثة جديدة" : "New chat") { vm.newChat() }
-                .keyboardShortcut("n", modifiers: .command)
-
             deckSectionHeader(ar ? "أدوات" : "Tools")
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(deckToolIds, id: \.self) { id in deckToolRow(id) }
+                    ForEach(surfaceIconIds, id: \.self) { id in deckToolRow(id) }
                 }
             }
+            if !moreIconIds.isEmpty { moreIconsMenu(moreIconIds) }
             deckSectionHeader(ar ? "المودل" : "Model")
             HStack { modelPicker; Spacer() }
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    // Tools shown in the deck sidebar (respects hidden set; New-chat is its own button).
-    private var deckToolIds: [String] {
-        PanelIcon.all.map { $0.id }.filter { id in
-            guard !iconHidden(id), id != "newchat" else { return false }
-            if id == "web" { return vm.savingMode }
-            return true
-        }
-    }
-
-    private func deckToolActive(_ id: String) -> Bool {
+    private func toolActive(_ id: String) -> Bool {
         switch id {
         case "mode":   return vm.savingMode
         case "web":    return vm.webSearch
@@ -1757,16 +1809,20 @@ struct AskView: View {
         case "pin":    return vm.pinMode != .off
         case "notify": return vm.notifyWhenDone
         case "stealth": return Settings.shared.hideFromCapture
+        case "server": return Settings.shared.useServer
+        case "tasks": return showKanban
+        case "schedule": return showSchedule
+        case "sessions": return showSessions
         default:       return false
         }
     }
 
     private func deckToolRow(_ id: String) -> some View {
         let icon = PanelIcon.all.first { $0.id == id }
-        let active = deckToolActive(id)
+        let active = toolActive(id)
         return Button { triggerIcon(id) } label: {
             HStack(spacing: 8) {
-                Image(systemName: icon?.symbol ?? "circle").font(.system(size: 12)).frame(width: 18)
+                Image(systemName: icon.map(toolSymbol) ?? "circle").font(.system(size: 12)).frame(width: 18)
                 Text(icon?.title(ar) ?? id).font(.system(size: 12)).lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -1774,25 +1830,14 @@ struct AskView: View {
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(active ? t.accent.opacity(0.14) : Color.clear))
-        }.buttonStyle(SpringPopButtonStyle())
+        }
+        .buttonStyle(SpringPopButtonStyle())
+        .keyboardShortcut(id == "newchat" ? KeyboardShortcut("n") : nil)
     }
 
     private func deckSectionHeader(_ s: String) -> some View {
         Text(s.uppercased())
             .font(.system(size: 10, weight: .bold)).foregroundColor(t.textSecondary.opacity(0.7)).kerning(0.5)
-    }
-
-    private func deckButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 12, weight: .medium))
-                Text(label).font(.system(size: 12, weight: .medium))
-                Spacer(minLength: 0)
-            }
-            .foregroundColor(t.textPrimary)
-            .padding(.horizontal, 8).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(t.surface.opacity(0.55)))
-        }.buttonStyle(SpringPopButtonStyle())
     }
 
     private var deckComposer: some View {
@@ -1825,8 +1870,8 @@ struct AskView: View {
             VStack(alignment: .leading, spacing: 8) {
                 inputField
                 HStack(spacing: 7) {
-                    controlIcons
-                    Spacer()
+                    horizontalToolBar
+                    Spacer(minLength: 0)
                     sendOrStop
                 }
             }
@@ -1886,7 +1931,7 @@ struct AskView: View {
             HStack(alignment: .top, spacing: 10) {
                 inputField
                 sendOrStop
-                minimalMenu
+                if !surfaceIconIds.isEmpty || !moreIconIds.isEmpty { minimalMenu }
             }
             if !vm.attachments.isEmpty { attachmentsRow }
             Divider().opacity(0.15)
@@ -1904,25 +1949,8 @@ struct AskView: View {
         }
     }
 
-    @ViewBuilder private var baseBackground: some View {
-        if t.isGlass {
-            // Dark frosted glass: blur + a per-theme dark tint so the panel reads as
-            // deep glass regardless of the wallpaper behind it.
-            ZStack {
-                VisualEffectBackground()
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.black.opacity(min(t.glassShade + 0.12, 0.9)),
-                                                  Color.black.opacity(t.glassShade)],
-                                         startPoint: .top, endPoint: .bottom))
-            }
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
-        } else {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(t.background)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(t.accent.opacity(0.25), lineWidth: 1))
-        }
+    private var baseBackground: some View {
+        PanelThemeSurface(theme: t)
     }
 
     @ViewBuilder private var dropHighlight: some View {
@@ -1984,11 +2012,25 @@ struct AskView: View {
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(t.accent.opacity(0.35), lineWidth: 1))
     }
 
-    private func iconHidden(_ id: String) -> Bool { Settings.shared.isIconHidden(id) }
+    private var orderedToolIDs: [String] {
+        vm.panelTools.orderedIDs(in: PanelIcon.all.map(\.id))
+    }
 
-    // Icons the user keeps ON the surface vs the ones tucked under "⋯ More".
-    private var surfaceIconIds: [String] { PanelIcon.all.map { $0.id }.filter { !iconHidden($0) } }
-    private var moreIconIds: [String]    { PanelIcon.all.map { $0.id }.filter {  iconHidden($0) } }
+    private var surfaceIconIds: [String] {
+        orderedToolIDs.filter { vm.panelTools.placement(of: $0) == .toolbar && ($0 != "web" || vm.savingMode) }
+    }
+
+    private var moreIconIds: [String] {
+        orderedToolIDs.filter { vm.panelTools.placement(of: $0) == .more }
+    }
+
+    private func toolSymbol(_ icon: PanelIcon) -> String {
+        switch icon.id {
+        case "screen": return vm.withScreenshot ? "eye.fill" : "eye.slash"
+        case "mode": return vm.savingMode ? "leaf.fill" : "brain"
+        default: return icon.symbol
+        }
+    }
 
     // One control icon addressed by id (surface chip with live state + spring).
     @ViewBuilder private func controlIcon(_ id: String) -> some View {
@@ -2098,14 +2140,29 @@ struct AskView: View {
     // Surface icons + a "⋯ More" popover holding the ones moved off the surface.
     @ViewBuilder private var controlIcons: some View {
         ForEach(surfaceIconIds, id: \.self) { controlIcon($0) }
-        if !moreIconIds.isEmpty { moreIconsMenu }
+        if !moreIconIds.isEmpty { moreIconsMenu(moreIconIds) }
     }
 
-    private var moreIconsMenu: some View {
+    @ViewBuilder private var horizontalToolBar: some View {
+        if !surfaceIconIds.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(surfaceIconIds, id: \.self) { controlIcon($0) }
+                }
+            }
+            .frame(height: 28)
+        }
+        if !moreIconIds.isEmpty { moreIconsMenu(moreIconIds) }
+    }
+
+    private func moreIconsMenu(_ ids: [String]) -> some View {
         Menu {
-            ForEach(moreIconIds, id: \.self) { id in
+            ForEach(ids, id: \.self) { id in
                 if let icon = PanelIcon.all.first(where: { $0.id == id }) {
-                    Button { triggerIcon(id) } label: { Label(icon.title(ar), systemImage: icon.symbol) }
+                    Button { triggerIcon(id) } label: {
+                        Label(icon.title(ar), systemImage: toolSymbol(icon))
+                    }
+                    .keyboardShortcut(id == "newchat" ? KeyboardShortcut("n") : nil)
                 }
             }
         } label: {
@@ -2134,16 +2191,17 @@ struct AskView: View {
 
     private var controlRow: some View {
         HStack(spacing: 7) {
-            controlIcons
-            Spacer()
+            horizontalToolBar
+            Spacer(minLength: 0)
             sendOrStop
         }
     }
 
     private var controlRail: some View {
         VStack(spacing: 16) {
-            controlIcons
-            Spacer()
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 10) { controlIcons }
+            }
             sendOrStop
         }
         .frame(maxHeight: .infinity)
@@ -2157,9 +2215,15 @@ struct AskView: View {
         .buttonStyle(.plain)
         .help(ar ? "أدوات" : "Tools")
         .popover(isPresented: $showMinimalControls, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 18) { controlIcons }
-                .padding(16)
-                .background(t.background)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(surfaceIconIds, id: \.self) { deckToolRow($0) }
+                    if !moreIconIds.isEmpty { moreIconsMenu(moreIconIds) }
+                }
+                .padding(12)
+            }
+            .frame(width: 195, height: CGFloat(min(surfaceIconIds.count + (moreIconIds.isEmpty ? 0 : 1), 8)) * 29 + 24)
+            .background(t.background)
         }
     }
 
@@ -2243,7 +2307,28 @@ struct AskView: View {
                     if !vm.errorText.isEmpty {
                         Text(vm.errorText).font(.system(size: 14)).foregroundColor(.red).textSelection(.enabled)
                     }
-                    if !vm.suggestions.isEmpty { aiSuggestions }
+                    if vm.canRequestSuggestions {
+                        if vm.suggestions.isEmpty {
+                            Button {
+                                vm.fetchSuggestions()
+                            } label: {
+                                Label(vm.isFetchingSuggestions
+                                      ? (ar ? "جارٍ اقتراح أسئلة…" : "Generating questions…")
+                                      : (ar ? "اقترح أسئلة متابعة" : "Suggest follow-up questions"),
+                                      systemImage: "sparkles")
+                            }
+                            .controlSize(.small)
+                            .disabled(vm.isFetchingSuggestions)
+                            .help(ar ? "يرسل طلبًا إضافيًا للموديل عند الضغط" : "Sends one extra model request when clicked")
+                            if vm.suggestionError {
+                                Text(ar ? "تعذّر جلب الاقتراحات. تقدر تحاول مرة ثانية."
+                                        : "Couldn't get suggestions. You can try again.")
+                                    .font(.caption).foregroundColor(t.textSecondary)
+                            }
+                        } else {
+                            aiSuggestions
+                        }
+                    }
                     Color.clear.frame(height: 1).id("BOTTOM_ANCHOR")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
