@@ -53,6 +53,15 @@ final class Settings: Codable {
                                                cmd: true, shift: false, option: true, control: false)
     var layoutName: String = "classic"
     var iconStyle: String = "winged"
+    // QuickBar layout: tiny ask-bar that expands to the saved window size after
+    // the first send (and never auto-grows with the answer length).
+    var quickbarStartW: Double = 560
+    var quickbarStartH: Double = 66
+    // Avatar images shown next to messages. Empty string → built-in glyph.
+    var avatarUserPath: String = ""
+    var avatarAssistantPath: String = ""
+    var avatarSize: Double = 30           // 22…44
+    var showAvatars: Bool = true
     var thinkingStyle: String = "topWash"   // how the "thinking" animation looks
     var thinkingSpeed: Double = 1.0         // motion speed multiplier (0.3–2.0)
     var thinkingIntensity: Double = 0.6     // brightness/opacity of the lights (0.1–1.0)
@@ -60,9 +69,10 @@ final class Settings: Codable {
     var showSuggestions: Bool = true        // AI-generated follow-up question chips
     var serverManagedSessions: Bool = true   // use X-Hermes-Session-Id (Hermes holds history)
 
-    // Saving mode: talk directly to a cheap model (no Hermes agent overhead).
-    var directHost: String = "https://opencode.ai/zen/go/v1"   // any OpenAI-compatible base
-    var savingModel: String = "deepseek-v4-flash"              // fast daily text model
+    // Saving mode: talk directly to a fast model (no Hermes agent overhead).
+    // Default = Groq (sub-second first-token) for near-instant quick answers.
+    var directHost: String = "https://api.groq.com/openai/v1"   // any OpenAI-compatible base
+    var savingModel: String = "llama-3.3-70b-versatile"        // fast + capable daily text model
     var savingVisionModel: String = ""                         // for screenshots; empty → savingModel
     var deepModel: String = ""               // empty → "hermes-agent" (Hermes decides)
     var directKey: String = ""               // direct-provider key; empty → ~/.hermes/.env
@@ -133,6 +143,7 @@ final class Settings: Codable {
         case host, apiKey, captureFullScreen, hideFromCapture, hiddenIcons, customThemes, cachedModels
         case savedTemplates, removedTemplates, serverHost, serverKey, useServer
         case serverSavingModel, serverDeepModel
+        case quickbarStartW, quickbarStartH, avatarUserPath, avatarAssistantPath, avatarSize, showAvatars
     }
 
     init() {}
@@ -156,8 +167,8 @@ final class Settings: Codable {
         appearanceMode = try c.decodeIfPresent(String.self, forKey: .appearanceMode) ?? "system"
         showSuggestions = try c.decodeIfPresent(Bool.self, forKey: .showSuggestions) ?? true
         serverManagedSessions = try c.decodeIfPresent(Bool.self, forKey: .serverManagedSessions) ?? true
-        directHost = try c.decodeIfPresent(String.self, forKey: .directHost) ?? "https://opencode.ai/zen/go/v1"
-        savingModel = try c.decodeIfPresent(String.self, forKey: .savingModel) ?? "deepseek-v4-flash"
+        directHost = try c.decodeIfPresent(String.self, forKey: .directHost) ?? "https://api.groq.com/openai/v1"
+        savingModel = try c.decodeIfPresent(String.self, forKey: .savingModel) ?? "llama-3.3-70b-versatile"
         savingVisionModel = try c.decodeIfPresent(String.self, forKey: .savingVisionModel) ?? ""
         deepModel = try c.decodeIfPresent(String.self, forKey: .deepModel) ?? ""
         directKey = try c.decodeIfPresent(String.self, forKey: .directKey) ?? ""
@@ -176,6 +187,12 @@ final class Settings: Codable {
         useServer = try c.decodeIfPresent(Bool.self, forKey: .useServer) ?? false
         serverSavingModel = try c.decodeIfPresent(String.self, forKey: .serverSavingModel) ?? ""
         serverDeepModel = try c.decodeIfPresent(String.self, forKey: .serverDeepModel) ?? ""
+        quickbarStartW = try c.decodeIfPresent(Double.self, forKey: .quickbarStartW) ?? 560
+        quickbarStartH = try c.decodeIfPresent(Double.self, forKey: .quickbarStartH) ?? 66
+        avatarUserPath = try c.decodeIfPresent(String.self, forKey: .avatarUserPath) ?? ""
+        avatarAssistantPath = try c.decodeIfPresent(String.self, forKey: .avatarAssistantPath) ?? ""
+        avatarSize = try c.decodeIfPresent(Double.self, forKey: .avatarSize) ?? 30
+        showAvatars = try c.decodeIfPresent(Bool.self, forKey: .showAvatars) ?? true
     }
 
     static func load() -> Settings {
@@ -204,7 +221,7 @@ final class Settings: Codable {
     // The key for Saving (direct) mode: explicit setting wins, else ~/.hermes/.env.
     func resolvedDirectKey() -> String {
         if !directKey.isEmpty { return directKey }
-        return envValue(forKeys: ["OPENCODE_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_KEY"]) ?? ""
+        return envValue(forKeys: ["GROQ_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_KEY"]) ?? ""
     }
 
     private func envValue(forKeys keys: [String]) -> String? {

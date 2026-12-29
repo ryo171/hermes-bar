@@ -260,6 +260,28 @@ struct SettingsView: View {
                         }
                         .labelsHidden().frame(width: 220)
                     }
+                    if model.layoutName == PanelLayout.quickBar.rawValue {
+                        row(ar ? "مقاس الشريط" : "Bar size") {
+                            HStack {
+                                Text(ar ? "العرض" : "W").font(.system(size: 11)).foregroundColor(.secondary)
+                                Slider(value: $model.quickbarStartW, in: 380...900, step: 10).frame(width: 90)
+                                Text(ar ? "الارتفاع" : "H").font(.system(size: 11)).foregroundColor(.secondary)
+                                Slider(value: $model.quickbarStartH, in: 56...120, step: 2).frame(width: 70)
+                            }
+                        }
+                    }
+                    row(ar ? "الأفاتار" : "Avatars") {
+                        HStack(spacing: 8) {
+                            Toggle("", isOn: $model.showAvatars).labelsHidden()
+                            avatarPickerButton(user: true)
+                            avatarPickerButton(user: false)
+                        }
+                    }
+                    if model.showAvatars {
+                        row(ar ? "حجم الأفاتار" : "Avatar size") {
+                            Slider(value: $model.avatarSize, in: 22...44, step: 1).frame(width: 160)
+                        }
+                    }
                     row(ar ? "الأيقونة" : "Menu-bar icon") {
                         Picker("", selection: $model.iconStyle) {
                             ForEach(IconStyle.allCases, id: \.rawValue) { i in Text(iconLabel(i)).tag(i.rawValue) }
@@ -659,7 +681,38 @@ struct SettingsView: View {
         case .commandDeck: return ar ? "لوحة القيادة" : "Command Deck"
         case .palette: return ar ? "لوحة الأوامر" : "Command Palette"
         case .aiChat:  return ar ? "دردشة AI" : "AI Chat"
+        case .quickBar: return ar ? "الشريط السريع" : "QuickBar"
         }
+    }
+
+    // Pick an avatar image (user or assistant). Stores the absolute path in Settings;
+    // right-click clears it.
+    private func avatarPickerButton(user: Bool) -> some View {
+        let path = user ? model.avatarUserPath : model.avatarAssistantPath
+        return Menu {
+            Button(ar ? "اختر صورة…" : "Choose image…") {
+                let p = NSOpenPanel()
+                p.canChooseFiles = true
+                p.allowedContentTypes = [.image]
+                p.begin { resp in
+                    if resp == .OK, let url = p.url {
+                        if user { model.avatarUserPath = url.path } else { model.avatarAssistantPath = url.path }
+                    }
+                }
+            }
+            if !path.isEmpty {
+                Button(ar ? "إزالة الصورة" : "Remove image") {
+                    if user { model.avatarUserPath = "" } else { model.avatarAssistantPath = "" }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: user ? "person.crop.circle" : "sparkles")
+                Text(user ? (ar ? "صورتي" : "Me") : (ar ? "هيرميس" : "Hermes"))
+                    .font(.system(size: 11))
+            }
+        }
+        .menuStyle(.borderlessButton).fixedSize()
     }
 
     private func iconLabel(_ i: IconStyle) -> String {

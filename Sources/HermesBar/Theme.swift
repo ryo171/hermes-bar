@@ -63,7 +63,14 @@ struct Theme: Identifiable {
               textPrimary: hex(0xFAECE7), textSecondary: hex(0xCBA396)),
         Theme(name: "hb-amber", label: "HermesBar Amber",
               background: hex(0x22190A), surface: hex(0x362813), accent: hex(0xF5B84A),
-              textPrimary: hex(0xF9F0DC), textSecondary: hex(0xC7B187))
+              textPrimary: hex(0xF9F0DC), textSecondary: hex(0xC7B187)),
+
+        // Alchemy — Cyber-Occult Cyanotype Blueprint (Nous altar mood).
+        // Deep royal indigo substrate + phosphor-blue accent + eggshell text,
+        // matching the ~/.hermes/skins/alchemy.yaml Hermes skin.
+        Theme(name: "alchemy", label: "Alchemy · خيمياء",
+              background: hex(0x0A1177), surface: hex(0x141C8A), accent: hex(0x4A63E8),
+              textPrimary: hex(0xE6ECFF), textSecondary: hex(0x7683C7))
     ]
 
     static let defaultTheme = all[0]

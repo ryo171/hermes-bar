@@ -8,7 +8,7 @@ import MarkdownUI
 enum PinMode: String { case off, here, everywhere }
 
 enum PanelLayout: String, CaseIterable {
-    case classic, chat, rail, minimal, aurora, commandDeck, palette, aiChat
+    case classic, chat, rail, minimal, aurora, commandDeck, palette, aiChat, quickBar
     var label: String {
         switch self {
         case .classic: return "Classic"
@@ -19,6 +19,7 @@ enum PanelLayout: String, CaseIterable {
         case .commandDeck: return "Command Deck"
         case .palette: return "Command Palette"
         case .aiChat:  return "AI Chat"
+        case .quickBar: return "QuickBar"
         }
     }
 }
@@ -26,6 +27,8 @@ enum PanelLayout: String, CaseIterable {
 extension Notification.Name {
     static let hbSpawnWindow   = Notification.Name("hb.spawnWindow")
     static let hbPendingResult = Notification.Name("hb.pendingResult")
+    static let hbQuickbarExpand   = Notification.Name("hb.quickbar.expand")
+    static let hbQuickbarCollapse = Notification.Name("hb.quickbar.collapse")
 }
 
 // How the "Hermes is thinking" state is visualised — user-selectable in Settings.
@@ -576,6 +579,9 @@ final class AskViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var queued: String?   // text typed while a turn is running; auto-sent on finish
     @Published var suggestions: [String] = []   // AI-generated follow-up questions (AI Chat layout)
+    // QuickBar: becomes true on the first send — the window then expands from the
+    // tiny ask-bar to the user's saved size. Reset by newChat().
+    @Published var conversationStarted: Bool = UserDefaults.standard.bool(forKey: "hb.quickbar.started")
     @Published var adoptedTitle: String?         // when continuing an existing gateway session
     @Published var streamingMessageId: UUID?   // the message currently being streamed (rendered as plain text)
     @Published var elapsed: TimeInterval = 0
@@ -587,8 +593,10 @@ final class AskViewModel: ObservableObject {
     @Published var savingMode: Bool = UserDefaults.standard.bool(forKey: "hb.saving")
     // Web search in Saving mode (OpenRouter web plugin) — off by default (costs per search).
     @Published var webSearch: Bool = UserDefaults.standard.bool(forKey: "hb.websearch")
+    // Default OFF: typed questions stay instant (no capture, no vision model). Flip
+    // the eye on only when you actually want Hermes to see the screen.
     @Published var withScreenshot: Bool =
-        (UserDefaults.standard.object(forKey: "hb.withshot") as? Bool) ?? true
+        (UserDefaults.standard.object(forKey: "hb.withshot") as? Bool) ?? false
 
     @Published var theme: Theme = Settings.shared.theme
     @Published var isArabic: Bool = Settings.shared.language == .arabic
@@ -778,6 +786,12 @@ final class AskViewModel: ObservableObject {
         sessionEstablished = false
         titleApplied = false
         includeSystemForTurn = true
+        // QuickBar: collapse back to the tiny ask-bar for a fresh conversation.
+        if conversationStarted {
+            conversationStarted = false
+            UserDefaults.standard.set(false, forKey: "hb.quickbar.started")
+            NotificationCenter.default.post(name: .hbQuickbarCollapse, object: nil)
+        }
     }
 
     // Adopt an existing gateway session (created in Desktop or elsewhere) WITHOUT
@@ -818,6 +832,12 @@ final class AskViewModel: ObservableObject {
         suggestions = []
         isLoading = true
         startTimer()
+        // QuickBar: first send → the panel expands to the saved conversation size.
+        if !conversationStarted {
+            conversationStarted = true
+            UserDefaults.standard.set(true, forKey: "hb.quickbar.started")
+            NotificationCenter.default.post(name: .hbQuickbarExpand, object: nil)
+        }
 
         let atts = attachments
         attachments = []
@@ -837,7 +857,10 @@ final class AskViewModel: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async {
             var images: [String] = []
-            if wantsShot, let shot = Screenshot.captureBase64PNG(maxPx: 0) {
+            // Downscale to ~1600px longest side: keeps on-screen text legible for the
+            // vision model while cutting the base64 payload (and upload + inference
+            // time) many-fold vs a full-res Retina PNG.
+            if wantsShot, let shot = Screenshot.captureBase64PNG(maxPx: 1600) {
                 images.append("data:image/png;base64,\(shot)")
             }
             var pathNotes: [String] = []
@@ -1150,7 +1173,15 @@ final class AskPanelController: NSObject, NSWindowDelegate {
 
     private func ensurePanel() {
         if panel == nil {
-            let rect = NSRect(origin: .zero, size: savedSize())
+            // QuickBar: if the layout is quickBar and no conversation is running,
+            // open as the tiny ask-bar; otherwise restore the saved conversation size.
+            var size = savedSize()
+            let qb = PanelLayout(rawValue: Settings.shared.layoutName) == .quickBar
+            if qb && !viewModel.conversationStarted {
+                let s = Settings.shared
+                size = NSSize(width: max(380, s.quickbarStartW), height: max(56, s.quickbarStartH))
+            }
+            let rect = NSRect(origin: .zero, size: size)
             let p = FloatingPanel(contentRect: rect)
             p.contentView = NSHostingView(rootView: AskView(vm: viewModel))
             p.delegate = self
@@ -1161,7 +1192,34 @@ final class AskPanelController: NSObject, NSWindowDelegate {
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in self?.applyPinBehavior() }
                 .store(in: &cancellables)
+            // QuickBar expand/collapse: one-shot frame change per signal, driven by
+            // the first send / newChat. The saved size is NOT overwritten while in
+            // bar mode (windowDidResize skips persistence below minSize).
+            NotificationCenter.default.addObserver(forName: .hbQuickbarExpand, object: nil, queue: .main) { [weak self] _ in
+                self?.resizeToSavedSize()
+            }
+            NotificationCenter.default.addObserver(forName: .hbQuickbarCollapse, object: nil, queue: .main) { [weak self] _ in
+                self?.resizeToBar()
+            }
         }
+    }
+
+    private func resizeToSavedSize() {
+        guard let panel = panel else { return }
+        var size = savedSize()
+        size.width = max(size.width, 460)
+        size.height = max(size.height, 260)
+        panel.setFrame(NSRect(origin: panel.frame.origin, size: size), display: true, animate: true)
+    }
+
+    private func resizeToBar() {
+        guard let panel = panel else { return }
+        let s = Settings.shared
+        let w = max(380, s.quickbarStartW)
+        let h = max(56, s.quickbarStartH)
+        // Anchor the collapse to the BOTTOM edge so the bar stays where you can reach it.
+        let newY = panel.frame.maxY - h
+        panel.setFrame(NSRect(x: panel.frame.origin.x, y: newY, width: w, height: h), display: true, animate: true)
     }
 
     private func applyPinBehavior() {
@@ -1245,6 +1303,10 @@ final class AskPanelController: NSObject, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         guard let size = panel?.frame.size else { return }
+        // QuickBar in bar mode: don't persist the tiny frame as the user's saved
+        // conversation size (the bar height is not a conversation height).
+        if PanelLayout(rawValue: Settings.shared.layoutName) == .quickBar,
+           !viewModel.conversationStarted, size.height < 260 { return }
         UserDefaults.standard.set(Double(size.width), forKey: "hb.win.w")
         UserDefaults.standard.set(Double(size.height), forKey: "hb.win.h")
     }
@@ -1366,7 +1428,8 @@ struct AskView: View {
         case .aurora:  auroraLayout
         case .commandDeck: commandDeckLayout
         case .palette: paletteLayout
-        case .aiChat: aiChatLayout
+        case .aiChat:  aiChatLayout
+        case .quickBar: quickBarLayout
         }
     }
 
@@ -1379,16 +1442,48 @@ struct AskView: View {
             contentArea
             if !vm.attachments.isEmpty { attachmentsRow }
             aiComposer
-            Text(ar ? "قد يخطئ هيرميس — راجع المعلومات المهمة." : "Hermes can make mistakes — verify important info.")
-                .font(.system(size: 10)).foregroundColor(t.textSecondary.opacity(0.7))
-                .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
+    // QuickBar — starts as a tiny ask-only bar; after the first send the window
+    // frame expands to the user's saved size and this same layout reveals the
+    // conversation thread ABOVE the bar. The bar itself never grows with replies;
+    // scrolling happens inside the fixed thread area.
+    @ViewBuilder private var quickBarLayout: some View {
+        if vm.conversationStarted {
+            VStack(spacing: 8) {
+                qbHeader
+                contentArea
+                if !vm.attachments.isEmpty { attachmentsRow }
+                qbComposer
+            }
+        } else {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .foregroundColor(t.accent).font(.system(size: 14, weight: .semibold))
+                ZStack(alignment: .leading) {
+                    if vm.input.isEmpty {
+                        Text(ar ? "اسأل هيرميس…" : "Ask Hermes…")
+                            .foregroundColor(t.textSecondary).font(.system(size: 15))
+                            .allowsHitTesting(false)
+                    }
+                    MultilineInput(text: $vm.input, textColor: NSColor(t.textPrimary), onSend: { vm.send() })
+                        .frame(minHeight: 22, maxHeight: 44)
+                }
+                qbSendButton
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(t.surface.opacity(0.55))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(t.accent.opacity(0.25), lineWidth: 1)))
+        }
+    }
     // Tappable AI-generated follow-up questions (the "→ question" list from the ref).
     private var aiSuggestions: some View {
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(vm.suggestions, id: \.self) { s in
+             ForEach(vm.suggestions, id: \.self) { s in
                 Button { vm.input = s; vm.send() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.right").font(.system(size: 11)).foregroundColor(t.accent)
@@ -1460,6 +1555,74 @@ struct AskView: View {
                 .background(Circle().fill(t.surface.opacity(0.55)))
                 .overlay(Circle().strokeBorder(t.textSecondary.opacity(0.15)))
         }.buttonStyle(SpringPopButtonStyle())
+    }
+
+    // MARK: QuickBar pieces
+
+    private var qbSendButton: some View {
+        Group {
+            if vm.isLoading {
+                Button(action: { vm.stop() }) {
+                    Image(systemName: "stop.circle.fill").font(.system(size: 24)).foregroundColor(.red)
+                }.buttonStyle(.plain).help(ar ? "إيقاف" : "Stop")
+            } else {
+                Button(action: { vm.send() }) {
+                    ZStack {
+                        Circle().fill(canSend ? t.accent : t.textSecondary.opacity(0.25)).frame(width: 28, height: 28)
+                        Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                            .foregroundColor(canSend ? Color.black.opacity(0.75) : t.textPrimary.opacity(0.5))
+                    }
+                }.buttonStyle(SpringPopButtonStyle()).disabled(!canSend).help(ar ? "إرسال" : "Send")
+            }
+        }
+    }
+
+    // Compact header shown only in expanded QuickBar mode (saves vertical space).
+    private var qbHeader: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkles").foregroundColor(t.accent).font(.system(size: 12, weight: .semibold))
+            if let title = vm.adoptedTitle {
+                Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(t.textSecondary).lineLimit(1)
+            } else {
+                Text(ar ? "محادثة سريعة" : "Quick chat").font(.system(size: 12, weight: .medium)).foregroundColor(t.textSecondary)
+            }
+            Spacer()
+            aiHeaderBtn("plus", ar ? "جديد" : "New") { vm.newChat() }
+            aiHeaderBtn("square.and.arrow.up", ar ? "مشاركة" : "Share") { shareText(vm.lastAssistantText) }
+        }
+    }
+
+    // Expanded-mode composer for QuickBar: rounded bar + model pill + attach + send.
+    private var qbComposer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let q = vm.queued, !q.isEmpty { queuedBanner(q) }
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundColor(t.accent).font(.system(size: 13, weight: .semibold))
+                ZStack(alignment: .leading) {
+                    if vm.input.isEmpty {
+                        Text(vm.isLoading ? (ar ? "اكتب — سيُرسل تلقائياً…" : "Type — auto-sends…") : (ar ? "اسأل هيرميس…" : "Ask Hermes…"))
+                            .foregroundColor(t.textSecondary).font(.system(size: 14))
+                            .allowsHitTesting(false)
+                    }
+                    MultilineInput(text: $vm.input, textColor: NSColor(t.textPrimary), onSend: { vm.send() })
+                        .frame(minHeight: 22, maxHeight: 66)
+                }
+                qbSendButton
+            }
+            HStack(spacing: 8) {
+                aiCircleBtn("plus") { openFilePicker() }
+                modelPicker
+                aiCircleBtn(vm.withScreenshot ? "eye.fill" : "eye.slash", ar ? "لقطة الشاشة مع السؤال" : "Screenshot on/off") { vm.setWithScreenshot(!vm.withScreenshot) }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(t.surface.opacity(0.55))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(t.accent.opacity(0.22), lineWidth: 1)))
     }
 
     // Command Palette — faithful to the Raycast-style reference: a search-style input
@@ -2290,7 +2453,7 @@ struct AskView: View {
     @ViewBuilder private func messageView(_ msg: ChatMessage) -> some View {
         if msg.role == "user" {
             VStack(alignment: .trailing, spacing: 2) {
-                HStack {
+                HStack(alignment: .top) {
                     Spacer(minLength: 40)
                     Text(msg.text)
                         .font(.system(size: 15))
@@ -2298,31 +2461,71 @@ struct AskView: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(t.surface))
+                    messageAvatar(role: "user")
                 }
-                copyButton(id: msg.id, text: msg.text)
+                // keep the ✓-copy aligned under the bubble, not the avatar
+                copyButton(id: msg.id, text: msg.text).padding(.trailing, avatarOffset())
             }
         } else if !msg.text.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if msg.id == vm.streamingMessageId {
-                    // Cheap live rendering while tokens stream in.
-                    Text(msg.text)
-                        .font(.system(size: 16))
-                        .foregroundColor(t.textPrimary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    // MarkdownUI handles wrapping, resize, RTL, and lists/headings
-                    // consistently. Code blocks use our styled block (rectangle + copy
-                    // button). "Copy all" copies clean text via SelectableAttributedText.plain.
-                    Markdown(msg.text)
-                        .markdownTextStyle { ForegroundColor(t.textPrimary); FontSize(16) }
-                        .markdownBlockStyle(\.codeBlock) { configuration in codeBlock(configuration) }
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    messageActions(msg)
+                HStack(alignment: .top) {
+                    messageAvatar(role: "assistant")
+                    if msg.id == vm.streamingMessageId {
+                        // Cheap live rendering while tokens stream in.
+                        Text(msg.text)
+                            .font(.system(size: 16))
+                            .foregroundColor(t.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                        // MarkdownUI handles wrapping, resize, RTL, and lists/headings
+                        // consistently. Code blocks use our styled block (rectangle + copy
+                        // button). "Copy all" copies clean text via SelectableAttributedText.plain.
+                        Markdown(msg.text)
+                            .markdownTextStyle { ForegroundColor(t.textPrimary); FontSize(16) }
+                            .markdownBlockStyle(\.codeBlock) { configuration in codeBlock(configuration) }
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        messageActions(msg)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    // Avatar image next to a message bubble (user / assistant). Falls back to a
+    // small glyph when no image is set or avatars are disabled in Settings.
+    @ViewBuilder private func messageAvatar(role: String) -> some View {
+        let s = Settings.shared
+        if s.showAvatars {
+            let path = role == "user" ? s.avatarUserPath : s.avatarAssistantPath
+            let size = max(22, min(44, s.avatarSize))
+            Group {
+                if !path.isEmpty, FileManager.default.fileExists(atPath: path),
+                   let img = NSImage(contentsOfFile: path) {
+                    Image(nsImage: img).resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Circle().fill(t.accent.opacity(0.18))
+                        Image(systemName: role == "user" ? "person.fill" : "sparkles")
+                            .font(.system(size: size * 0.42))
+                            .foregroundColor(t.accent)
+                    }
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(t.textSecondary.opacity(0.15)))
+            .padding(.top, 2)
+        }
+    }
+
+    private func avatarOffset() -> CGFloat {
+        let s = Settings.shared
+        guard s.showAvatars else { return 0 }
+        return max(22, min(44, s.avatarSize)) + 8
     }
 
     // Icon-only action bar under every finished assistant message (Gemini-style):
