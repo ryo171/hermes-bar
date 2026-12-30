@@ -38,10 +38,7 @@ struct Theme: Identifiable {
               background: hex(0x142535), surface: hex(0x9FD8EE).opacity(0.15), accent: hex(0xC0F1F7),
               textPrimary: hex(0xF1FBFD), textSecondary: hex(0xC6DEE8), isGlass: true,
               panelGlass: .clear),
-        Theme(name: "opal-glass", label: "Opal Glass · زجاج لؤلؤي",
-              background: hex(0x292138), surface: hex(0xF3CCD5).opacity(0.16), accent: hex(0xFFDBB6),
-              textPrimary: hex(0xFFF7F1), textSecondary: hex(0xE7D8E8), isGlass: true,
-              panelGlass: .opal),
+        OpalShade.rose.theme,
         // Dedicated dark-glass "command palette" look (Raycast-style): deep frosted
         // panel + strong dark tint. This is the new design as its own theme.
         Theme(name: "hb-graphite", label: "HermesBar Graphite · جرافيت",
@@ -86,11 +83,13 @@ struct Theme: Identifiable {
     ]
 
     static let defaultTheme = all[0]
+    static let opalName = "opal-glass"
 
     // Built-in + user-made themes, in one list for the picker.
     static var selectable: [Theme] { all + Settings.shared.customThemes.map { $0.toTheme() } }
 
-    static func byName(_ name: String) -> Theme {
+    static func byName(_ name: String, opalShade: OpalShade? = nil) -> Theme {
+        if name == opalName { return (opalShade ?? Settings.shared.opalShade).theme }
         if let c = Settings.shared.customThemes.first(where: { $0.themeName == name }) { return c.toTheme() }
         return all.first { $0.name == name } ?? defaultTheme
     }
@@ -105,6 +104,7 @@ struct SavedTemplate: Codable, Identifiable, Equatable {
     var layout: String
     var hidden: [String]
     var panelTools: PanelToolConfiguration? = nil
+    var opalShade: OpalShade? = nil
 }
 
 // A user-made theme: two colours (background + accent) plus a glass/opacity choice.

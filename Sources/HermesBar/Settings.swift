@@ -71,6 +71,7 @@ final class Settings: Codable {
 
     var language: AppLanguage = .arabic
     var themeName: String = Theme.defaultTheme.name
+    var opalShade: OpalShade = .rose
     var hotKey: HotKeyCombo = .default
     var newWindowHotKey: HotKeyCombo = HotKeyCombo(keyCode: UInt32(kVK_ANSI_N),
                                                    cmd: true, shift: true, option: false, control: false)
@@ -140,7 +141,7 @@ final class Settings: Codable {
     // without re-fetching every time.
     var cachedModels: [String] = []
 
-    var theme: Theme { Theme.byName(themeName) }
+    var theme: Theme { Theme.byName(themeName, opalShade: opalShade) }
 
     // MARK: - Persistence
 
@@ -152,7 +153,7 @@ final class Settings: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case language, themeName, hotKey, newWindowHotKey, closeHotKey, layoutName, iconStyle, thinkingStyle, serverManagedSessions
+        case language, themeName, opalShade, hotKey, newWindowHotKey, closeHotKey, layoutName, iconStyle, thinkingStyle, serverManagedSessions
         case thinkingSpeed, thinkingIntensity, appearanceMode, showSuggestions
         case directHost, savingModel, savingVisionModel, deepModel, directKey, searchApiKey
         case host, apiKey, captureFullScreen, hideFromCapture, panelTools, customThemes, cachedModels
@@ -171,6 +172,7 @@ final class Settings: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .arabic
         themeName = try c.decodeIfPresent(String.self, forKey: .themeName) ?? Theme.defaultTheme.name
+        opalShade = try c.decodeIfPresent(String.self, forKey: .opalShade).flatMap(OpalShade.init(rawValue:)) ?? .rose
         hotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .hotKey) ?? .default
         newWindowHotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .newWindowHotKey)
             ?? HotKeyCombo(keyCode: UInt32(kVK_ANSI_N), cmd: true, shift: true, option: false, control: false)

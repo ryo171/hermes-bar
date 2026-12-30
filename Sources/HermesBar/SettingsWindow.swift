@@ -50,6 +50,7 @@ final class HotKeyRecorder: ObservableObject {
 final class SettingsModel: ObservableObject {
     @Published var language: AppLanguage { didSet { commit(\.language, language) } }
     @Published var themeName: String { didSet { commit(\.themeName, themeName) } }
+    @Published var opalShade: OpalShade { didSet { commit(\.opalShade, opalShade) } }
     @Published var host: String { didSet { commit(\.host, host) } }
     @Published var hotKey: HotKeyCombo { didSet { commit(\.hotKey, hotKey) } }
     @Published var newWindowHotKey: HotKeyCombo { didSet { commit(\.newWindowHotKey, newWindowHotKey) } }
@@ -89,6 +90,7 @@ final class SettingsModel: ObservableObject {
         let s = Settings.shared
         language = s.language
         themeName = s.themeName
+        opalShade = s.opalShade
         host = s.host
         hotKey = s.hotKey
         newWindowHotKey = s.newWindowHotKey
@@ -172,7 +174,8 @@ struct SettingsView: View {
     private var ar: Bool { model.language == .arabic }
 
     private var selectedTheme: Theme {
-        model.customThemes.first(where: { $0.themeName == model.themeName })?.toTheme()
+        if model.themeName == Theme.opalName { return model.opalShade.theme }
+        return model.customThemes.first(where: { $0.themeName == model.themeName })?.toTheme()
             ?? Theme.all.first(where: { $0.name == model.themeName })
             ?? Theme.defaultTheme
     }
@@ -316,6 +319,7 @@ struct SettingsView: View {
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             themePreview
+            if model.themeName == Theme.opalName { opalShadePicker }
             card {
             row(ar ? "الثيم" : "Theme") {
                 Picker("", selection: $model.themeName) {
@@ -472,6 +476,49 @@ struct SettingsView: View {
         row(ar ? "مفتاح البحث (Tavily)" : "Search key (Tavily)") {
             SecureField(ar ? "فاضي = بحث معطّل" : "empty = no search", text: $model.searchApiKey).textFieldStyle(.roundedBorder).frame(width: 220)
         }
+        }
+    }
+
+    private var opalShadePicker: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(ar ? "درجات الزجاج اللؤلؤي" : "Opal glass shades")
+                .font(.system(size: 13, weight: .semibold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 75), spacing: 8)], spacing: 10) {
+                ForEach(OpalShade.allCases) { shade in
+                    let selected = shade == model.opalShade
+                    let title = shade.title(ar: ar)
+                    Button { model.opalShade = shade } label: {
+                        VStack(spacing: 5) {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(shade.swatch)
+                                .frame(height: 33)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(.white.opacity(0.31))
+                                }
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .background(.black.opacity(0.78), in: Circle())
+                                            .padding(4)
+                                    }
+                                }
+                            Text(title)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .padding(4)
+                        .background(selected ? Color.primary.opacity(0.10) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
         }
     }
 
@@ -636,10 +683,10 @@ struct SettingsView: View {
                                               delete: { model.removedTemplates.append(tpl.id) })
                     }
                     ForEach(model.savedTemplates) { st in
-                        let th = Theme.byName(st.themeName)
+                        let th = Theme.byName(st.themeName, opalShade: st.opalShade)
                         templateChipDeletable(label: st.label, themeName: st.themeName, layout: st.layout,
                                               swatch: th.background, accent: th.accent,
-                                              apply: { applyTemplate(st.themeName, st.layout, st.hidden, tools: st.panelTools) },
+                                              apply: { applyTemplate(st.themeName, st.layout, st.hidden, tools: st.panelTools, shade: st.opalShade) },
                                               delete: { model.savedTemplates.removeAll { $0.id == st.id } })
                     }
                 }
@@ -652,7 +699,7 @@ struct SettingsView: View {
                         TextField(ar ? "اسم القالب" : "Template name", text: $st.label)
                             .textFieldStyle(.roundedBorder).frame(width: 180)
                         Spacer()
-                        Button(ar ? "استخدم" : "Apply") { applyTemplate(st.themeName, st.layout, st.hidden, tools: st.panelTools) }.font(.system(size: 11))
+                        Button(ar ? "استخدم" : "Apply") { applyTemplate(st.themeName, st.layout, st.hidden, tools: st.panelTools, shade: st.opalShade) }.font(.system(size: 11))
                         Button { model.savedTemplates.removeAll { $0.id == st.id } } label: {
                             Image(systemName: "trash").foregroundColor(.red)
                         }.buttonStyle(.plain)
@@ -690,7 +737,9 @@ struct SettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
     }
 
-    private func applyTemplate(_ themeName: String, _ layout: String, _ hidden: [String], tools: PanelToolConfiguration? = nil) {
+    private func applyTemplate(_ themeName: String, _ layout: String, _ hidden: [String],
+                               tools: PanelToolConfiguration? = nil, shade: OpalShade? = nil) {
+        if let shade { model.opalShade = shade }
         model.themeName = themeName
         model.layoutName = layout
         model.panelTools = tools ?? PanelToolConfiguration(legacyHidden: hidden)
@@ -699,7 +748,8 @@ struct SettingsView: View {
     private func saveCurrentTemplate() {
         let name = (ar ? "قالبي " : "My Template ") + "\(model.savedTemplates.count + 1)"
         model.savedTemplates.append(SavedTemplate(label: name, themeName: model.themeName,
-                                                  layout: model.layoutName, hidden: [], panelTools: model.panelTools))
+                                                  layout: model.layoutName, hidden: [], panelTools: model.panelTools,
+                                                  opalShade: model.themeName == Theme.opalName ? model.opalShade : nil))
     }
 
     // MARK: - Theme customizer (colours + transparency → save as a theme)
