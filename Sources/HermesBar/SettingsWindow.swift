@@ -50,6 +50,8 @@ final class HotKeyRecorder: ObservableObject {
 final class SettingsModel: ObservableObject {
     @Published var language: AppLanguage { didSet { commit(\.language, language) } }
     @Published var themeName: String { didSet { commit(\.themeName, themeName) } }
+    @Published var showPanelHeader: Bool { didSet { commit(\.showPanelHeader, showPanelHeader) } }
+    @Published var showPanelCards: Bool { didSet { commit(\.showPanelCards, showPanelCards) } }
     @Published var opalShade: OpalShade { didSet { commit(\.opalShade, opalShade) } }
     @Published var host: String { didSet { commit(\.host, host) } }
     @Published var hotKey: HotKeyCombo { didSet { commit(\.hotKey, hotKey) } }
@@ -91,6 +93,8 @@ final class SettingsModel: ObservableObject {
         language = s.language
         themeName = s.themeName
         opalShade = s.opalShade
+        showPanelHeader = s.showPanelHeader
+        showPanelCards = s.showPanelCards
         host = s.host
         hotKey = s.hotKey
         newWindowHotKey = s.newWindowHotKey
@@ -333,6 +337,11 @@ struct SettingsView: View {
                 }
                 .labelsHidden().frame(width: 220)
             }
+            if selectedTheme.panelGlass != nil &&
+                (model.layoutName == PanelLayout.chat.rawValue || model.layoutName == PanelLayout.classic.rawValue) {
+                Toggle(ar ? "إظهار عنوان النافذة" : "Show window header", isOn: $model.showPanelHeader)
+                Toggle(ar ? "إظهار إطارات الردود والكتابة" : "Frame conversation and composer", isOn: $model.showPanelCards)
+            }
             if model.layoutName == PanelLayout.quickBar.rawValue {
                 row(ar ? "مقاس الشريط" : "Bar size") {
                     HStack {
@@ -481,7 +490,7 @@ struct SettingsView: View {
 
     private var opalShadePicker: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(ar ? "درجات الزجاج اللؤلؤي" : "Opal glass shades")
+            Text(ar ? "درجات الألوان اللؤلؤية" : "Opal color shades")
                 .font(.system(size: 13, weight: .semibold))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 75), spacing: 8)], spacing: 10) {
                 ForEach(OpalShade.allCases) { shade in

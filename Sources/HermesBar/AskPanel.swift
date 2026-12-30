@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import Combine
-import UniformTypeIdentifiers
 import UserNotifications
 import MarkdownUI
 
@@ -236,7 +235,7 @@ struct StatusCycler: View {
 // A read-only NSTextView that sizes itself to its content — gives real, native,
 // drag-anywhere text selection (SwiftUI's Markdown splits an answer into many
 // blocks, which prevents selecting across them). Used for the "select text" mode.
-final class SelfSizingTextView: NSTextView {
+final class SelfSizingTextView: PanelTextView {
     override var intrinsicContentSize: NSSize {
         guard let lm = layoutManager, let tc = textContainer else { return super.intrinsicContentSize }
         lm.ensureLayout(for: tc)
@@ -435,7 +434,7 @@ struct MultilineInput: NSViewRepresentable {
     var onSend: () -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = PanelTextView.scrollableTextView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
         scroll.borderType = .noBorder
@@ -493,12 +492,27 @@ struct MultilineInput: NSViewRepresentable {
 
 struct AttachmentItem: Identifiable, Equatable {
     let id = UUID()
-    let url: URL
-    var name: String { url.lastPathComponent }
+    let url: URL?
+    let droppedPNG: Data?
+
+    init(url: URL) {
+        self.url = url
+        droppedPNG = nil
+    }
+
+    init(droppedPNG: Data) {
+        url = nil
+        self.droppedPNG = droppedPNG
+    }
+
+    var name: String { url?.lastPathComponent ?? "Image.png" }
+    var pathExtension: String { url?.pathExtension ?? "" }
     var isImage: Bool {
-        ["png","jpg","jpeg","gif","webp","heic","bmp","tiff","tif"].contains(url.pathExtension.lowercased())
+        droppedPNG != nil ||
+            ["png","jpg","jpeg","gif","webp","heic","bmp","tiff","tif"].contains(pathExtension.lowercased())
     }
     var isDirectory: Bool {
+        guard let url else { return false }
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
         return isDir.boolValue
@@ -532,6 +546,7 @@ final class FloatingPanel: NSPanel {
                    styleMask: [.borderless, .resizable, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
+        hidesOnDeactivate = false
         level = .floating
         isMovableByWindowBackground = true
         backgroundColor = .clear
@@ -590,6 +605,9 @@ final class AskViewModel: ObservableObject {
     @Published var isArabic: Bool = Settings.shared.language == .arabic
     @Published var layout: PanelLayout = PanelLayout(rawValue: Settings.shared.layoutName) ?? .classic
     @Published private(set) var panelTools = Settings.shared.panelTools
+    @Published private(set) var showPanelHeader = Settings.shared.showPanelHeader
+    @Published private(set) var showPanelCards = Settings.shared.showPanelCards
+    @Published var isReceivingFileDrop = false
     @Published private(set) var showSuggestionControl = Settings.shared.showSuggestions
 
     // Per-message rating (1 = 👍, -1 = 👎). Tapping a thumb also queues a light
@@ -774,6 +792,8 @@ final class AskViewModel: ObservableObject {
         isArabic = Settings.shared.language == .arabic
         layout = PanelLayout(rawValue: Settings.shared.layoutName) ?? .classic
         panelTools = Settings.shared.panelTools
+        showPanelHeader = Settings.shared.showPanelHeader
+        showPanelCards = Settings.shared.showPanelCards
         showSuggestionControl = Settings.shared.showSuggestions
         if !showSuggestionControl { clearSuggestions() }
     }
@@ -871,8 +891,12 @@ final class AskViewModel: ObservableObject {
             }
             var pathNotes: [String] = []
             for a in atts {
-                if a.isImage, let durl = imageDataURL(for: a.url) { images.append(durl) }
-                else { pathNotes.append(a.url.path) }
+                if let png = a.droppedPNG {
+                    images.append("data:image/png;base64,\(png.base64EncodedString())")
+                } else if let url = a.url {
+                    if a.isImage, let image = imageDataURL(for: url) { images.append(image) }
+                    else { pathNotes.append(url.path) }
+                }
             }
             var text = q0
             if text.isEmpty { text = ar ? "شوف المرفقات وساعدني." : "Take a look at the attachment(s) and help me." }
@@ -1160,6 +1184,7 @@ final class AskPanelController: NSObject, NSWindowDelegate {
     private let viewModel = AskViewModel()
     private var cancellables = Set<AnyCancellable>()
     private let defaultSize = NSSize(width: 720, height: 520)
+    private var pendingOutsideClick: Timer?
     private var ignoreResignUntil: Date = .distantPast   // keeps the panel from flash-dismissing
     private var hasPositioned = false                    // place once, then preserve position
 
@@ -1190,7 +1215,7 @@ final class AskPanelController: NSObject, NSWindowDelegate {
             }
             let rect = NSRect(origin: .zero, size: size)
             let p = FloatingPanel(contentRect: rect)
-            p.contentView = NSHostingView(rootView: AskView(vm: viewModel))
+            p.contentView = PanelFileDropView(viewModel: viewModel)
             p.delegate = self
             panel = p
         }
@@ -1240,6 +1265,7 @@ final class AskPanelController: NSObject, NSWindowDelegate {
     }
 
     func present() {
+        cancelOutsideClick()
         viewModel.refreshFromSettings()
         viewModel.onClose = { [weak self] in self?.dismiss() }
         viewModel.onTaskFinishedNotify = { [weak self] in
@@ -1268,6 +1294,8 @@ final class AskPanelController: NSObject, NSWindowDelegate {
     }
 
     func dismiss() {
+        cancelOutsideClick()
+        viewModel.isReceivingFileDrop = false
         // Pure hide — position + conversation are preserved so Show brings it back
         // exactly as it was.
         panel?.orderOut(nil)
@@ -1277,6 +1305,7 @@ final class AskPanelController: NSObject, NSWindowDelegate {
     // panel for good, and notify the app so it drops us from its window list — so it
     // can NEVER reappear on a later Show (no hidden leftovers piling up).
     func destroy() {
+        cancelOutsideClick()
         viewModel.stop()
         viewModel.archiveToObsidian()
         cancellables.removeAll()
@@ -1302,10 +1331,33 @@ final class AskPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        if Date() < ignoreResignUntil { return }
-        if viewModel.pinMode == .off {
-            DispatchQueue.main.async { [weak self] in self?.dismiss() }
+        guard Date() >= ignoreResignUntil, viewModel.pinMode == .off else { return }
+        cancelOutsideClick()
+        if NSEvent.pressedMouseButtons == 0 {
+            DispatchQueue.main.async { [weak self] in self?.dismissIfUnfocused() }
+        } else {
+            // An outside mouse-down can be the start of a Finder drag. Keep the
+            // panel available until the drag or ordinary click has ended.
+            let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                guard NSEvent.pressedMouseButtons == 0, !self.viewModel.isReceivingFileDrop else { return }
+                self.cancelOutsideClick()
+                self.dismissIfUnfocused()
+            }
+            pendingOutsideClick = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
+    }
+
+    private func cancelOutsideClick() {
+        pendingOutsideClick?.invalidate()
+        pendingOutsideClick = nil
+    }
+
+    private func dismissIfUnfocused() {
+        guard panel?.isKeyWindow == false, viewModel.pinMode == .off,
+              !viewModel.isReceivingFileDrop else { return }
+        dismiss()
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -1335,7 +1387,6 @@ struct MsgSeg: Identifiable { let id = UUID(); let isCode: Bool; let content: St
 
 struct AskView: View {
     @ObservedObject var vm: AskViewModel
-    @State private var dropTargeted = false
     @State private var showMinimalControls = false
     @State private var showAllHistory = false
     @State private var copiedMessageId: UUID?
@@ -1368,7 +1419,7 @@ struct AskView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .topTrailing) {
-            if !usesGlassConversation { serverBadge }
+            if !usesGlassConversation || !vm.showPanelHeader { serverBadge }
         }
         .overlay(dropHighlight)
         .overlay { if showKanban { kanbanOverlay } }
@@ -1378,7 +1429,6 @@ struct AskView: View {
         .preferredColorScheme(colorSchemeForMode)
         .environment(\.layoutDirection, ar ? .rightToLeft : .leftToRight)
         .onExitCommand { vm.onClose?() }
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in handleDrop(providers) }
     }
 
     // Destination badge — visible ONLY when messages route to the server, so the
@@ -1396,7 +1446,7 @@ struct AskView: View {
                         .help(ar ? "رسائلك تروح للسيرفر" : "Messages go to the server")
                 }
             }
-            .padding(usesGlassConversation ? 0 : 10)
+            .padding(usesGlassConversation && vm.showPanelHeader ? 0 : 10)
             .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
     }
@@ -1464,16 +1514,21 @@ struct AskView: View {
 
     private func glassConversation(_ glass: PanelGlassPalette) -> some View {
         VStack(spacing: 10) {
-            glassHeader
+            if vm.showPanelHeader { glassHeader }
             if vm.layout == .classic { glassComposer(glass) }
             contentArea
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(glass.transcriptShade, in: RoundedRectangle(cornerRadius: 20))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20)
-                        .strokeBorder(t.textPrimary.opacity(0.12))
-                        .allowsHitTesting(false)
+                .padding(.horizontal, vm.showPanelCards ? 13 : 2)
+                .padding(.vertical, vm.showPanelCards ? 9 : 2)
+                .background {
+                    if vm.showPanelCards {
+                        RoundedRectangle(cornerRadius: 20)
+                            .fill(glass.transcriptShade)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 20)
+                                    .strokeBorder(t.textPrimary.opacity(0.12))
+                            }
+                            .allowsHitTesting(false)
+                    }
                 }
                 .layoutPriority(1)
             if vm.layout == .chat { glassComposer(glass) }
@@ -1511,18 +1566,18 @@ struct AskView: View {
             if !vm.attachments.isEmpty { attachmentsRow }
             composerField(compact: true)
             controlRow
-            Rectangle()
-                .fill(t.textPrimary.opacity(0.13))
-                .frame(height: 1)
+            if vm.showPanelCards {
+                Rectangle().fill(t.textPrimary.opacity(0.13)).frame(height: 1)
+            }
             modeBar
         }
-        .padding(11)
+        .padding(vm.showPanelCards ? 11 : 2)
         .background {
-            shape.fill(LinearGradient(colors: glass.composer, startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .overlay {
-            shape.strokeBorder(glass.edge, lineWidth: 1)
-                .allowsHitTesting(false)
+            if vm.showPanelCards {
+                shape.fill(LinearGradient(colors: glass.composer, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay { shape.strokeBorder(glass.edge, lineWidth: 1) }
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -1569,6 +1624,7 @@ struct AskView: View {
                     ($0 != "screen" || !surfaceIconIds.contains("screen"))
                 }
                 if !collapsedTools.isEmpty { moreIconsMenu(collapsedTools) }
+                if !vm.attachments.isEmpty { compactAttachmentsMenu }
                 qbSendButton
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
@@ -1981,8 +2037,10 @@ struct AskView: View {
     }
 
     @ViewBuilder private var dropHighlight: some View {
-        if dropTargeted {
-            RoundedRectangle(cornerRadius: t.panelCornerRadius, style: .continuous).strokeBorder(t.accent, lineWidth: 2)
+        if vm.isReceivingFileDrop {
+            RoundedRectangle(cornerRadius: t.panelCornerRadius, style: .continuous)
+                .strokeBorder(t.accent, lineWidth: 2)
+                .allowsHitTesting(false)
         }
     }
 
@@ -2276,6 +2334,26 @@ struct AskView: View {
         !vm.input.trimmingCharacters(in: .whitespaces).isEmpty || !vm.attachments.isEmpty
     }
 
+    private var compactAttachmentsMenu: some View {
+        Menu {
+            ForEach(vm.attachments) { attachment in
+                Button {
+                    vm.removeAttachment(attachment)
+                } label: {
+                    Label(ar ? "إزالة \(attachment.name)" : "Remove \(attachment.name)", systemImage: "xmark")
+                }
+            }
+        } label: {
+            Label("\(vm.attachments.count)", systemImage: "paperclip")
+                .foregroundStyle(t.accent)
+                .fixedSize()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(ar ? "المرفقات" : "Attachments")
+    }
+
     // Attachments as clean source-cards: a tinted icon tile + middle-truncated name.
     private var attachmentsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -2291,7 +2369,7 @@ struct AskView: View {
                                 .font(.system(size: 12, weight: .medium)).foregroundColor(t.textPrimary)
                                 .lineLimit(1).truncationMode(.middle).frame(maxWidth: 130, alignment: .leading)
                             Text(att.isDirectory ? (ar ? "مجلد" : "Folder")
-                                                 : (att.url.pathExtension.isEmpty ? (ar ? "ملف" : "File") : att.url.pathExtension.uppercased()))
+                                                 : (att.pathExtension.isEmpty ? (ar ? "ملف" : "File") : att.pathExtension.uppercased()))
                                 .font(.system(size: 10)).foregroundColor(t.textSecondary)
                         }
                         Button(action: { vm.removeAttachment(att) }) {
@@ -3016,17 +3094,5 @@ struct AskView: View {
         panel.begin { resp in
             if resp == .OK { for url in panel.urls { vm.addAttachment(url) } }
         }
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for p in providers where p.canLoadObject(ofClass: URL.self) {
-            handled = true
-            _ = p.loadObject(ofClass: URL.self) { url, _ in
-                guard let url = url else { return }
-                DispatchQueue.main.async { vm.addAttachment(url) }
-            }
-        }
-        return handled
     }
 }

@@ -100,9 +100,9 @@ enum OpalShade: String, CaseIterable, Codable, Identifiable {
             .init(color: midtone.opacity(0.15), location: 0.50),
             .init(color: .clear, location: 0.74)
         ], startPoint: UnitPoint(x: -0.05, y: 0), endPoint: UnitPoint(x: 0.72, y: 0.26))
-        return Theme(name: Theme.opalName, label: "Opal Glass · زجاج لؤلؤي",
+        return Theme(name: Theme.opalName, label: "Opal Color · ألوان لؤلؤية",
                      background: shadow, surface: flare.opacity(0.14), accent: pearl,
-                     textPrimary: Theme.hex(0xFFF9F6), textSecondary: Theme.hex(0xE8DEED), isGlass: true,
+                     textPrimary: Theme.hex(0xFFF9F6), textSecondary: Theme.hex(0xE8DEED),
                      panelGlass: PanelGlassPalette(
                         tint: [flare.opacity(0.28), midtone.opacity(0.34), shadow.opacity(0.96)],
                         reflection: [pearl.opacity(0.21), flare.opacity(0.14), .clear],

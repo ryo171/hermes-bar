@@ -72,6 +72,8 @@ final class Settings: Codable {
     var language: AppLanguage = .arabic
     var themeName: String = Theme.defaultTheme.name
     var opalShade: OpalShade = .rose
+    var showPanelHeader = false
+    var showPanelCards = false
     var hotKey: HotKeyCombo = .default
     var newWindowHotKey: HotKeyCombo = HotKeyCombo(keyCode: UInt32(kVK_ANSI_N),
                                                    cmd: true, shift: true, option: false, control: false)
@@ -153,6 +155,7 @@ final class Settings: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case showPanelHeader, showPanelCards
         case language, themeName, opalShade, hotKey, newWindowHotKey, closeHotKey, layoutName, iconStyle, thinkingStyle, serverManagedSessions
         case thinkingSpeed, thinkingIntensity, appearanceMode, showSuggestions
         case directHost, savingModel, savingVisionModel, deepModel, directKey, searchApiKey
@@ -173,6 +176,8 @@ final class Settings: Codable {
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .arabic
         themeName = try c.decodeIfPresent(String.self, forKey: .themeName) ?? Theme.defaultTheme.name
         opalShade = try c.decodeIfPresent(String.self, forKey: .opalShade).flatMap(OpalShade.init(rawValue:)) ?? .rose
+        showPanelHeader = try c.decodeIfPresent(Bool.self, forKey: .showPanelHeader) ?? false
+        showPanelCards = try c.decodeIfPresent(Bool.self, forKey: .showPanelCards) ?? false
         hotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .hotKey) ?? .default
         newWindowHotKey = try c.decodeIfPresent(HotKeyCombo.self, forKey: .newWindowHotKey)
             ?? HotKeyCombo(keyCode: UInt32(kVK_ANSI_N), cmd: true, shift: true, option: false, control: false)
