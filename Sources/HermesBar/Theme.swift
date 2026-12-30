@@ -15,7 +15,9 @@ struct Theme: Identifiable {
     var isGlass: Bool = false  // when true, use a frosted NSVisualEffectView background
     var glassShade: Double = 0.16  // darkness of the dark-glass tint over the blur (0 = clear)
 
-    var glassHighlights: [Color] = []
+    var panelGlass: PanelGlassPalette? = nil
+
+    var panelCornerRadius: CGFloat { panelGlass == nil ? 18 : 28 }
 
     static func hex(_ v: UInt32) -> Color {
         Color(
@@ -33,13 +35,13 @@ struct Theme: Identifiable {
               background: hex(0x1A1A1F), surface: Color.white.opacity(0.10), accent: hex(0x6AA9FF),
               textPrimary: Color.white, textSecondary: Color.white.opacity(0.65), isGlass: true, glassShade: 0.14),
         Theme(name: "clear-glass", label: "Clear Glass · زجاج شفاف",
-              background: hex(0x1D2938), surface: Color.white.opacity(0.12), accent: hex(0xB6E9FF),
-              textPrimary: .white, textSecondary: hex(0xD5E4EF), isGlass: true, glassShade: 0.30,
-              glassHighlights: [hex(0x83CFFF).opacity(0.16), .clear, hex(0x92A6FF).opacity(0.12)]),
+              background: hex(0x142535), surface: hex(0x9FD8EE).opacity(0.15), accent: hex(0xC0F1F7),
+              textPrimary: hex(0xF1FBFD), textSecondary: hex(0xC6DEE8), isGlass: true,
+              panelGlass: .clear),
         Theme(name: "opal-glass", label: "Opal Glass · زجاج لؤلؤي",
-              background: hex(0x29283C), surface: Color.white.opacity(0.14), accent: hex(0xF6DCB7),
-              textPrimary: hex(0xFFF6ED), textSecondary: hex(0xE3DCEF), isGlass: true, glassShade: 0.46,
-              glassHighlights: [hex(0xF7CAAA).opacity(0.28), hex(0xB298DC).opacity(0.15), hex(0x547E95).opacity(0.30)]),
+              background: hex(0x292138), surface: hex(0xF3CCD5).opacity(0.16), accent: hex(0xFFDBB6),
+              textPrimary: hex(0xFFF7F1), textSecondary: hex(0xE7D8E8), isGlass: true,
+              panelGlass: .opal),
         // Dedicated dark-glass "command palette" look (Raycast-style): deep frosted
         // panel + strong dark tint. This is the new design as its own theme.
         Theme(name: "hb-graphite", label: "HermesBar Graphite · جرافيت",

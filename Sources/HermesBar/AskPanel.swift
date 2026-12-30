@@ -524,56 +524,6 @@ func imageDataURL(for url: URL, maxBytes: Int = 5_000_000) -> String? {
     return "data:\(mimeType(ext: url.pathExtension));base64,\(data.base64EncodedString())"
 }
 
-// MARK: - Frosted-glass background
-
-struct VisualEffectBackground: NSViewRepresentable {
-    var blendsBehindWindow = true
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .hudWindow
-        v.blendingMode = blendsBehindWindow ? .behindWindow : .withinWindow
-        v.state = .active
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 18
-        v.layer?.masksToBounds = true
-        return v
-    }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
-}
-
-struct PanelThemeSurface: View {
-    let theme: Theme
-    var blendsBehindWindow = true
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-
-    var body: some View {
-        ZStack {
-            if theme.isGlass && !reduceTransparency {
-                VisualEffectBackground(blendsBehindWindow: blendsBehindWindow)
-                LinearGradient(colors: [.black.opacity(min(theme.glassShade + 0.12, 0.9)),
-                                        .black.opacity(theme.glassShade)],
-                               startPoint: .top, endPoint: .bottom)
-            } else {
-                theme.background
-            }
-            if theme.isGlass, !theme.glassHighlights.isEmpty {
-                LinearGradient(colors: theme.glassHighlights, startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-        }
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(
-                LinearGradient(colors: [theme.isGlass ? .white.opacity(0.26) : theme.accent.opacity(0.25),
-                                        theme.isGlass ? .white.opacity(0.07) : theme.accent.opacity(0.25)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
 // MARK: - Resizable borderless floating panel
 
 final class FloatingPanel: NSPanel {
@@ -1404,17 +1354,22 @@ struct AskView: View {
 
     private var t: Theme { vm.theme }
     private var ar: Bool { vm.isArabic }
+    private var usesGlassConversation: Bool {
+        t.panelGlass != nil && (vm.layout == .chat || vm.layout == .classic)
+    }
 
     var body: some View {
         ZStack {
             baseBackground
             auroraOrThinkingLayer          // living lights (behind content)
             layoutBody
-                .padding(16)
+                .padding(usesGlassConversation ? 14 : 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .overlay(alignment: .topTrailing) { serverBadge }
+        .overlay(alignment: .topTrailing) {
+            if !usesGlassConversation { serverBadge }
+        }
         .overlay(dropHighlight)
         .overlay { if showKanban { kanbanOverlay } }
         .overlay { if showSchedule { scheduleOverlay } }
@@ -1441,7 +1396,7 @@ struct AskView: View {
                         .help(ar ? "رسائلك تروح للسيرفر" : "Messages go to the server")
                 }
             }
-            .padding(10)
+            .padding(usesGlassConversation ? 0 : 10)
             .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
     }
@@ -1477,15 +1432,23 @@ struct AskView: View {
         let it = Settings.shared.thinkingIntensity
         if vm.layout == .aurora {
             RadialAurora(speed: sp, intensity: it * (vm.isLoading ? 1.0 : 0.55))
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: t.panelCornerRadius, style: .continuous))
         } else if vm.isLoading {
             thinkingBackground
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: t.panelCornerRadius, style: .continuous))
                 .transition(.opacity)
         }
     }
 
     @ViewBuilder private var layoutBody: some View {
+        if usesGlassConversation, let glass = t.panelGlass {
+            glassConversation(glass)
+        } else {
+            standardLayout
+        }
+    }
+
+    @ViewBuilder private var standardLayout: some View {
         switch vm.layout {
         case .classic: classicLayout
         case .chat:    chatLayout
@@ -1496,6 +1459,70 @@ struct AskView: View {
         case .palette: paletteLayout
         case .aiChat:  aiChatLayout
         case .quickBar: quickBarLayout
+        }
+    }
+
+    private func glassConversation(_ glass: PanelGlassPalette) -> some View {
+        VStack(spacing: 10) {
+            glassHeader
+            if vm.layout == .classic { glassComposer(glass) }
+            contentArea
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(glass.transcriptShade, in: RoundedRectangle(cornerRadius: 20))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20)
+                        .strokeBorder(t.textPrimary.opacity(0.12))
+                        .allowsHitTesting(false)
+                }
+                .layoutPriority(1)
+            if vm.layout == .chat { glassComposer(glass) }
+        }
+    }
+
+    private var glassHeader: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(t.accent)
+                .frame(width: 32, height: 32)
+                .background(t.accent.opacity(0.14), in: Circle())
+                .overlay { Circle().strokeBorder(t.accent.opacity(0.34)) }
+                .accessibilityHidden(true)
+            Text("Hermes Bar")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(t.textPrimary)
+            Spacer()
+            if vm.withScreenshot {
+                Label(ar ? "رؤية الشاشة مفعّلة" : "Screen on", systemImage: "eye.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(t.accent)
+                    .lineLimit(1)
+                    .help(ar ? "يلتقط الشاشة عند الإرسال" : "Captures the screen when you send")
+            }
+            serverBadge
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func glassComposer(_ glass: PanelGlassPalette) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
+            if !vm.attachments.isEmpty { attachmentsRow }
+            composerField(compact: true)
+            controlRow
+            Rectangle()
+                .fill(t.textPrimary.opacity(0.13))
+                .frame(height: 1)
+            modeBar
+        }
+        .padding(11)
+        .background {
+            shape.fill(LinearGradient(colors: glass.composer, startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            shape.strokeBorder(glass.edge, lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 
@@ -1955,7 +1982,7 @@ struct AskView: View {
 
     @ViewBuilder private var dropHighlight: some View {
         if dropTargeted {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(t.accent, lineWidth: 2)
+            RoundedRectangle(cornerRadius: t.panelCornerRadius, style: .continuous).strokeBorder(t.accent, lineWidth: 2)
         }
     }
 
@@ -1963,19 +1990,24 @@ struct AskView: View {
         ar ? "وش تحتاج مساعدة فيه؟ (Shift+Enter لسطر جديد)" : "What do you need help with?"
     }
 
-    private var inputField: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private var inputField: some View { composerField(compact: false) }
+
+    private func composerField(compact: Bool) -> some View {
+        let prompt = compact ? (ar ? "وش تحتاج مساعدة فيه؟" : "What can I help with?") : placeholder
+        return VStack(alignment: .leading, spacing: 4) {
             if let title = vm.adoptedTitle { adoptedBanner(title) }
             if let q = vm.queued, !q.isEmpty { queuedBanner(q) }
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles").foregroundColor(t.accent).font(.system(size: 16, weight: .semibold)).padding(.top, 3)
+                if !compact {
+                    Image(systemName: "sparkles").foregroundColor(t.accent).font(.system(size: 16, weight: .semibold)).padding(.top, 3)
+                }
                 ZStack(alignment: .topLeading) {
                     if vm.input.isEmpty {
-                        Text(vm.isLoading ? (ar ? "اكتب وسيُرسل تلقائياً بعد ما يخلّص…" : "Type — auto-sends when it finishes…") : placeholder)
+                        Text(vm.isLoading ? (ar ? "اكتب وسيُرسل تلقائياً بعد ما يخلّص…" : "Type — auto-sends when it finishes…") : prompt)
                             .foregroundColor(t.textSecondary).font(.system(size: 16)).padding(.top, 2).allowsHitTesting(false)
                     }
                     MultilineInput(text: $vm.input, textColor: NSColor(t.textPrimary), onSend: { vm.send() })
-                        .frame(minHeight: 22, maxHeight: 100)
+                        .frame(minHeight: 22, maxHeight: compact ? 48 : 100)
                 }
             }
         }
@@ -2546,6 +2578,13 @@ struct AskView: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(t.surface))
+                        .overlay {
+                            if usesGlassConversation {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(t.accent.opacity(0.25))
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     messageAvatar(role: "user")
                 }
                 // keep the ✓-copy aligned under the bubble, not the avatar
